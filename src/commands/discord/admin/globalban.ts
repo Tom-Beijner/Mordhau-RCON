@@ -13,6 +13,10 @@ import config, { Role } from "../../../structures/Config";
 import SlashCommand from "../../../structures/SlashCommand";
 import Watchdog from "../../../structures/Watchdog";
 import logger from "../../../utils/logger";
+import {
+    describeGlobalPunishmentSummary,
+    summarizeGlobalPunishments,
+} from "../../../utils/globalPunishments";
 import { outputPlayerIDs } from "../../../utils/PlayerID";
 
 export default class GlobalBan extends SlashCommand {
@@ -99,9 +103,33 @@ export default class GlobalBan extends SlashCommand {
             reason: ctx.options.reason as string | null,
         };
 
-        const ingamePlayer = await this.bot.rcon.getIngamePlayer(
-            ctx.options.player as string
+        const query = options.player;
+        const ingamePlayers = flatMap(
+            await this.bot.rcon.getIngamePlayers(),
+            (server) => server.players
         );
+        const exactMatches = new Map<string, string>();
+        for (const ingamePlayer of ingamePlayers) {
+            if (
+                ingamePlayer.id === query ||
+                ingamePlayer.name?.toLowerCase() === query.toLowerCase()
+            ) {
+                exactMatches.set(ingamePlayer.id, ingamePlayer.name);
+            }
+        }
+
+        if (exactMatches.size > 1) {
+            return await ctx.send(
+                `Multiple players match "${query}" (${[
+                    ...exactMatches.keys(),
+                ].join(", ")}), use the PlayFab ID instead`
+            );
+        }
+
+        const [matchedId, matchedName] = [...exactMatches.entries()][0] || [];
+        const ingamePlayer = matchedId
+            ? { id: matchedId, name: matchedName }
+            : await this.bot.rcon.getIngamePlayer(query);
         const player =
             this.bot.cachedPlayers.get(ingamePlayer?.id || options.player) ||
             (await LookupPlayer(ingamePlayer?.id || options.player));
@@ -150,24 +178,55 @@ export default class GlobalBan extends SlashCommand {
                         duration,
                         reason
                     );
-                    const failedServers = result.filter(
-                        (result) => result.data.failed
+                    const summary = summarizeGlobalPunishments(
+                        result.map((server) => ({
+                            name: server.name,
+                            status: server.data.status,
+                            result: server.data.result,
+                        }))
                     );
+                    const applied = summary.applied > 0;
 
-                    const allServersFailed =
-                        this.bot.servers.size === failedServers.length;
+                    const fields = [
+                        ["Applied servers", "applied"],
+                        ["Failed servers", "failed"],
+                        [
+                            "Skipped servers (ignore global punishments)",
+                            "skipped",
+                        ],
+                        ["Unavailable servers", "unavailable"],
+                        ["Already permanently banned", "already-banned"],
+                    ]
+                        .map(([name, status]) => ({
+                            name,
+                            results: result.filter(
+                                (server) => server.data.status === status
+                            ),
+                        }))
+                        .filter((field) => field.results.length)
+                        .map((field) => ({
+                            name: field.name,
+                            value: field.results
+                                .map(
+                                    (server) =>
+                                        `${server.name} (${server.data.result})`
+                                )
+                                .join("\n"),
+                        }));
 
                     logger.info(
                         "Command",
                         `${ctx.member.displayName}#${
                             ctx.member.user.discriminator
-                        }${allServersFailed ? " tried to" : ""} globally ${
-                            allServersFailed ? "ban" : "banned"
-                        } ${player.name} (${player.id}) (Duration: ${
+                        } ${applied ? "globally banned" : "failed to globally ban"} ${
+                            player.name
+                        } (${player.id}) (Duration: ${
                             duration.isEqualTo(0)
                                 ? "PERMANENT"
                                 : pluralize("minute", duration.toNumber(), true)
-                        }, Reason: ${reason || "None given"})`
+                        }, Reason: ${reason || "None given"}) [${
+                            describeGlobalPunishmentSummary(summary)
+                        }]`
                     );
 
                     await btnCtx.editParent({
@@ -175,9 +234,9 @@ export default class GlobalBan extends SlashCommand {
                             {
                                 description: [
                                     `${
-                                        allServersFailed ? "Tried to g" : "G"
-                                    }lobally ${
-                                        allServersFailed ? "ban" : "banned"
+                                        applied
+                                            ? "Globally banned"
+                                            : "Failed to globally ban"
                                     } ${player.name} (${outputPlayerIDs(
                                         player.ids,
                                         true
@@ -192,20 +251,9 @@ export default class GlobalBan extends SlashCommand {
                                               )
                                     }`,
                                     `Reason: ${reason || "None given"}\n`,
+                                    describeGlobalPunishmentSummary(summary),
                                 ].join("\n"),
-                                ...(failedServers.length && {
-                                    fields: [
-                                        {
-                                            name: "Failed servers",
-                                            value: failedServers
-                                                .map(
-                                                    (server) =>
-                                                        `${server.name} (${server.data.result})`
-                                                )
-                                                .join("\n"),
-                                        },
-                                    ],
-                                }),
+                                ...(fields.length && { fields }),
                             },
                         ],
                         components: [],

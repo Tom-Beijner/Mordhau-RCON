@@ -15,6 +15,12 @@ import { CreateAccount, getServerInfo, Login } from '../services/PlayFab';
 import config, { Role } from '../structures/Config';
 import logger from '../utils/logger';
 import MordhauAPI from '../utils/MordhauAPI';
+import {
+    banPlayerOnServer,
+    GLOBAL_PUNISHMENT_CONCURRENCY,
+    runGlobalPunishments,
+    summarizeGlobalPunishments,
+} from '../utils/globalPunishments';
 import parseOut from '../utils/parseOut';
 import { outputPlayerIDs } from '../utils/PlayerID';
 import AntiSlur from './AutoMod';
@@ -707,109 +713,21 @@ export default class Watchdog {
             reason?: string,
             punishmentServer?: string
         ) => {
-            const servers: {
-                name: string;
-                data: { result: string; failed: boolean };
-            }[] = [];
+            const results = await runGlobalPunishments(
+                [...this.servers.keys()],
+                GLOBAL_PUNISHMENT_CONCURRENCY,
+                (serverName) =>
+                    banPlayerOnServer(
+                        this.servers.get(serverName).rcon,
+                        player,
+                        duration,
+                        reason
+                    )
+            );
 
-            for (const [serverName, server] of this.servers) {
-                if (
-                    server.rcon.options.ignoreGlobalPunishments ||
-                    !server.rcon.connected ||
-                    !server.rcon.authenticated
-                ) {
-                    servers.push({
-                        name: serverName,
-                        data: {
-                            result: server.rcon.options.ignoreGlobalPunishments
-                                ? "Ignores global punishments"
-                                : `Not ${!server.rcon.connected
-                                    ? "connected"
-                                    : "authenticated"
-                                } to server`,
-                            failed: true,
-                        },
-                    });
+            const summary = summarizeGlobalPunishments(results);
 
-                    continue;
-                }
-
-                const bannedPlayer = await server.rcon.getBannedPlayer(
-                    player.id
-                );
-
-                if (bannedPlayer) {
-                    if (bannedPlayer.duration.isEqualTo(0)) {
-                        servers.push({
-                            name: serverName,
-                            data: {
-                                result: "Player is currently permanently banned",
-                                failed: true,
-                            },
-                        });
-
-                        continue;
-                    }
-
-                    await server.rcon.send(`unban ${player.id}`);
-                }
-
-                // if (bannedPlayer) {
-                //     servers.push({
-                //         name: serverName,
-                //         data: {
-                //             result: `Player already is banned ${
-                //                 bannedPlayer[1] !== "0"
-                //                     ? `for ${pluralize(
-                //                           "minute",
-                //                           Number(bannedPlayer.duration),
-                //                           true
-                //                       )}`
-                //                     : "PERMANENTLY"
-                //             }`,
-                //             failed: true,
-                //         },
-                //     });
-
-                //     continue;
-                // }
-
-                let result = await server.rcon.send(
-                    `ban ${player.id} ${duration || 0} ${reason || "None given"
-                    }`
-                );
-                result = result.split("\n")[0].trim();
-
-                if (!result.includes("processed successfully")) {
-                    servers.push({
-                        name: serverName,
-                        data: {
-                            result: result,
-                            failed: true,
-                        },
-                    });
-
-                    continue;
-                }
-
-                server.rcon.say(
-                    `${player.name} has been globally banned by an admin.`
-                );
-
-                servers.push({
-                    name: serverName,
-                    data: {
-                        result,
-                        failed: false,
-                    },
-                });
-            }
-
-            if (
-                this.servers.size &&
-                this.servers.size !==
-                servers.filter((server) => server.data.failed).length
-            ) {
+            if (summary.applied > 0) {
                 await this.logHandler.banHandler.execute(
                     punishmentServer || "Global",
                     new Date(),
@@ -821,7 +739,14 @@ export default class Watchdog {
                 );
             }
 
-            return servers;
+            return results.map((result) => ({
+                name: result.name,
+                data: {
+                    result: result.result,
+                    failed: result.status !== "applied",
+                    status: result.status,
+                },
+            }));
         },
         globalMute: async (
             admin: {
