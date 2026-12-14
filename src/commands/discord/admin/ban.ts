@@ -12,6 +12,11 @@ import { LookupPlayer } from "../../../services/PlayFab";
 import config, { Role } from "../../../structures/Config";
 import SlashCommand from "../../../structures/SlashCommand";
 import Watchdog from "../../../structures/Watchdog";
+import {
+    buildGlobalPunishmentFields,
+    describeGlobalPunishmentSummary,
+    summarizeGlobalPunishments,
+} from "../../../utils/globalPunishments";
 import logger from "../../../utils/logger";
 import { outputPlayerIDs } from "../../../utils/PlayerID";
 
@@ -156,19 +161,28 @@ export default class Ban extends SlashCommand {
                     options.server
                 );
 
-                const failedServers = result.filter(
-                    (result) => result.data.failed
+                const summary = summarizeGlobalPunishments(
+                    result.map((server) => ({
+                        name: server.name,
+                        status: server.data.status,
+                        result: server.data.result,
+                    }))
                 );
-
-                const allServersFailed =
-                    this.bot.servers.size === failedServers.length;
+                const applied = summary.applied > 0;
+                const fields = buildGlobalPunishmentFields(
+                    result.map((server) => ({
+                        name: server.name,
+                        status: server.data.status,
+                        result: server.data.result,
+                    }))
+                );
 
                 await ctx.send({
                     embeds: [
                         {
                             description: [
                                 `${
-                                    allServersFailed ? "Tried to ban" : "Banned"
+                                    applied ? "Banned" : "Failed to ban"
                                 } ${player.name} (${outputPlayerIDs(
                                     player.ids,
                                     true
@@ -183,20 +197,9 @@ export default class Ban extends SlashCommand {
                                           )
                                 }`,
                                 `Reason: ${reason || "None given"}\n`,
+                                describeGlobalPunishmentSummary(summary),
                             ].join("\n"),
-                            ...(failedServers.length && {
-                                fields: [
-                                    {
-                                        name: "Failed servers",
-                                        value: failedServers
-                                            .map(
-                                                (server) =>
-                                                    `${server.name} (${server.data.result})`
-                                            )
-                                            .join("\n"),
-                                    },
-                                ],
-                            }),
+                            ...(fields.length && { fields }),
                         },
                     ],
                 });

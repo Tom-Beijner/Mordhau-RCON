@@ -14,6 +14,7 @@ import SlashCommand from "../../../structures/SlashCommand";
 import Watchdog from "../../../structures/Watchdog";
 import logger from "../../../utils/logger";
 import {
+    buildGlobalPunishmentFields,
     describeGlobalPunishmentSummary,
     summarizeGlobalPunishments,
 } from "../../../utils/globalPunishments";
@@ -187,32 +188,13 @@ export default class GlobalBan extends SlashCommand {
                     );
                     const applied = summary.applied > 0;
 
-                    const fields = [
-                        ["Applied servers", "applied"],
-                        ["Failed servers", "failed"],
-                        [
-                            "Skipped servers (ignore global punishments)",
-                            "skipped",
-                        ],
-                        ["Unavailable servers", "unavailable"],
-                        ["Already permanently banned", "already-banned"],
-                    ]
-                        .map(([name, status]) => ({
-                            name,
-                            results: result.filter(
-                                (server) => server.data.status === status
-                            ),
+                    const fields = buildGlobalPunishmentFields(
+                        result.map((server) => ({
+                            name: server.name,
+                            status: server.data.status,
+                            result: server.data.result,
                         }))
-                        .filter((field) => field.results.length)
-                        .map((field) => ({
-                            name: field.name,
-                            value: field.results
-                                .map(
-                                    (server) =>
-                                        `${server.name} (${server.data.result})`
-                                )
-                                .join("\n"),
-                        }));
+                    );
 
                     logger.info(
                         "Command",

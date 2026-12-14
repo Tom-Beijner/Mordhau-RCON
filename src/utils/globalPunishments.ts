@@ -217,6 +217,31 @@ export function summarizeGlobalPunishments(
     return summary;
 }
 
+export function buildGlobalPunishmentFields(
+    results: GlobalPunishmentResult[]
+): { name: string; value: string }[] {
+    const groups: [string, GlobalPunishmentStatus][] = [
+        ["Applied servers", "applied"],
+        ["Failed servers", "failed"],
+        ["Skipped servers (ignore global punishments)", "skipped"],
+        ["Unavailable servers", "unavailable"],
+        ["Already permanently banned", "already-banned"],
+    ];
+
+    return groups
+        .map(([name, status]) => ({
+            name,
+            results: results.filter((result) => result.status === status),
+        }))
+        .filter((group) => group.results.length)
+        .map((group) => ({
+            name: group.name,
+            value: group.results
+                .map((result) => `${result.name} (${result.result})`)
+                .join("\n"),
+        }));
+}
+
 export function describeGlobalPunishmentSummary(
     summary: GlobalPunishmentSummary
 ): string {
